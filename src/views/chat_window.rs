@@ -434,10 +434,11 @@ pub fn ChatWindow() -> Element {
     // Indeks wyszukiwania: treść wiadomości małymi literami liczymy raz na
     // zmianę historii, a nie od nowa przy każdym znaku w polu.
     let search_index = use_memo(move || {
+        let cid = nav.chat().unwrap_or_default();
         let snapshot = state.read();
         snapshot
-            .messages
-            .iter()
+            .messages_for(&cid)
+            .into_iter()
             .map(|m| (m.id.clone(), m.body.to_lowercase()))
             .collect::<HashMap<String, String>>()
     });
