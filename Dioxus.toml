@@ -56,12 +56,11 @@ silent = true
 
 [bundle.android]
 jks_file = "../../../.config/soulschat/keystore/soulschat-release.jks"
-jks_password = ""
+jks_password = "123456"
 key_alias = "soulschat"
-key_password = ""
+key_password = "123456"
 keystore = "../../../.config/soulschat/keystore/soulschat-release.jks"
-keystore_password = ""
-# Hasła nie są w repo: w CI są wstrzykiwane z sekretów przed buildem.
+keystore_password = "123456"
 
 # Uprawnienia platform (tylko to, czego naprawdę używamy). Kamera i mikrofon
 # są potrzebne do rozmów – Android pyta o zgodę dopiero w momencie użycia.
