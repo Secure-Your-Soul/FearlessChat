@@ -283,9 +283,9 @@ pub fn ChatWindow() -> Element {
         let cap = if self_chat { MAX_SELF_INLINE } else { MAX_INLINE_BYTES };
         // Duże pliki czytamy z dysku dopiero w osobnym wątku (niżej) -
         // zebranie historii nie blokuje UI nawet przy ogromnych filmach.
-        let media: Vec<(String, String, Attachment)> = snapshot
-            .messages_for(&cid)
-            .into_iter()
+        let history = snapshot.messages_for(&cid);
+        let media: Vec<(String, String, Attachment)> = history
+            .iter()
             .filter_map(|message| {
                 let attachment = message.attachment.as_ref()?;
                 if attachment.size_bytes() > cap as u64
@@ -296,9 +296,8 @@ pub fn ChatWindow() -> Element {
                 Some((message.id.clone(), attachment.mime.clone(), attachment.clone()))
             })
             .collect();
-        let ids: Vec<String> = snapshot
-            .messages_for(&cid)
-            .into_iter()
+        let ids: Vec<String> = history
+            .iter()
             .filter(|m| m.attachment.is_some())
             .map(|m| m.id.clone())
             .collect();
