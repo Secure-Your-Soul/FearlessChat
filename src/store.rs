@@ -124,7 +124,9 @@ fn derive_key(password: &str, salt: &[u8], iterations: u32) -> Option<[u8; 32]> 
 /// Skrót PIN-u blokady aplikacji: ten sam iterowany KDF co dla bazy, ze stałą
 /// solą. PIN chroni tylko bieżącą sesję - dane i tak chroni hasło bazy.
 pub fn hash_pin(pin: &str) -> String {
-    derive_key(pin, b"FearlessChat.app-lock", KDF_LEGACY_ITERATIONS)
+    // Fixed domain-separation salt (intentional, not a secret/password).
+    let salt: &[u8] = b"FearlessChat.app-lock";
+    derive_key(pin, salt, KDF_LEGACY_ITERATIONS)
         .map(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
         .unwrap_or_default()
 }
