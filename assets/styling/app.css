@@ -862,6 +862,8 @@ video.avatar-media {
     padding: 12px;
     text-align: center;
     background: rgba(12, 16, 30, 0.55);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
     color: #fff;
     font-size: 13px;
     font-weight: 650;
@@ -1641,6 +1643,12 @@ video.avatar-media {
 }
 
 /* Etykiety E2EE i statusu „ok” - ciemna zieleń zamiast jasnej. */
+.theme-light {
+    --ok: #059669;
+    --warn: #b45309;
+    --err: #dc2626;
+}
+
 .theme-light .tag-ok,
 .theme-light .tag-e2ee {
     color: #065f46;
