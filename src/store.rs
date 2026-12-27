@@ -23,31 +23,45 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Nagłówek pliku bazy.
 const MAGIC: &[u8; 4] = b"SCDB";
 /// Wersja formatu — podnieś przy niezgodnej zmianie layoutu i dodaj migrację.
-const FORMAT_VERSION: u8 = 5;
+const FORMAT_VERSION: u8 = 6;
 /// Poprzednia wersja (Postcard bez pola `ext` na końcu `State`) - odczyt z migracją.
-const PREVIOUS_VERSION: u8 = 4;
+const PREVIOUS_VERSION: u8 = 5;
+/// Stara wersja (Postcard v4) - tylko odczyt przy migracji.
+const LEGACY_V4_VERSION: u8 = 4;
 /// Stara wersja (MessagePack) - tylko odczyt przy migracji.
-const LEGACY_VERSION: u8 = 3;
+const LEGACY_V3_VERSION: u8 = 3;
 const FLAG_PLAIN: u8 = 0;
 const FLAG_ENCRYPTED: u8 = 1;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
-/// AAD wiąże szyfrogram z wersją formatu; v4 miało własny.
+const KDF_ID_HKDF_SHA256_V1: u8 = 1;
+const KDF_PARAMS_LEN: usize = 1 + 4; // id + iterations(u32le)
+/// AAD wiąże szyfrogram z wersją formatu.
 fn aad(version: u8) -> &'static [u8] {
-    if version == PREVIOUS_VERSION { b"SCDB4" } else { b"SCDB5" }
+    match version {
+        LEGACY_V4_VERSION => b"SCDB4",
+        PREVIOUS_VERSION => b"SCDB5",
+        _ => b"SCDB6",
+    }
 }
 
 /// Iteracje KDF: celowo wolne dla hasła, szybkie w testach.
 #[cfg(test)]
-const KDF_ITERATIONS: u32 = 400;
+const KDF_LEGACY_ITERATIONS: u32 = 400;
 #[cfg(not(test))]
-const KDF_ITERATIONS: u32 = 60_000;
+const KDF_LEGACY_ITERATIONS: u32 = 60_000;
+#[cfg(test)]
+const KDF_V1_ITERATIONS: u32 = 400;
+#[cfg(not(test))]
+const KDF_V1_ITERATIONS: u32 = 600_000;
 
 /// Klucz sesji: trzymany tylko w pamięci, nigdy nie zapisywany.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DbKey {
     key: [u8; 32],
     salt: [u8; SALT_LEN],
+    kdf_id: u8,
+    kdf_iterations: u32,
 }
 
 static SESSION: Mutex<Option<DbKey>> = Mutex::new(None);
@@ -91,11 +105,11 @@ fn set_session(value: Option<DbKey>) {
 }
 
 /// Wyprowadza klucz z hasła (iterowane HKDF-SHA256 na kryptografii OpenMLS).
-fn derive_key(password: &str, salt: &[u8]) -> Option<[u8; 32]> {
+fn derive_key(password: &str, salt: &[u8], iterations: u32) -> Option<[u8; 32]> {
     let provider = OpenMlsRustCrypto::default();
     let crypto = provider.crypto();
     let mut block: Vec<u8> = password.as_bytes().to_vec();
-    for _ in 0..KDF_ITERATIONS {
+    for _ in 0..iterations {
         let prk = crypto.hkdf_extract(HashType::Sha2_256, salt, &block).ok()?;
         let expanded = crypto
             .hkdf_expand(HashType::Sha2_256, prk.as_slice(), b"souls.db.key", 32)
@@ -110,7 +124,9 @@ fn derive_key(password: &str, salt: &[u8]) -> Option<[u8; 32]> {
 /// Skrót PIN-u blokady aplikacji: ten sam iterowany KDF co dla bazy, ze stałą
 /// solą. PIN chroni tylko bieżącą sesję - dane i tak chroni hasło bazy.
 pub fn hash_pin(pin: &str) -> String {
-    derive_key(pin, b"FearlessChat.app-lock")
+    // Fixed domain-separation salt (intentional, not a secret/password).
+    let salt: &[u8] = b"FearlessChat.app-lock";
+    derive_key(pin, salt, KDF_LEGACY_ITERATIONS)
         .map(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
         .unwrap_or_default()
 }
@@ -165,6 +181,8 @@ fn encode_with(state: &State, session: Option<DbKey>) -> Option<Vec<u8>> {
                 )
                 .ok()?;
             out.push(FLAG_ENCRYPTED);
+            out.push(db_key.kdf_id);
+            out.extend_from_slice(&db_key.kdf_iterations.to_le_bytes());
             out.extend_from_slice(&db_key.salt);
             out.extend_from_slice(&nonce);
             out.extend_from_slice(&encrypted);
@@ -178,9 +196,32 @@ fn decode_with(bytes: &[u8], session: Option<DbKey>) -> Option<State> {
         return None;
     }
     match bytes[4] {
-        LEGACY_VERSION => rmp_serde::from_slice(&bytes[5..]).ok(),
-        PREVIOUS_VERSION | FORMAT_VERSION => decode_body(bytes, bytes[4], session),
+        LEGACY_V3_VERSION => rmp_serde::from_slice(&bytes[5..]).ok(),
+        LEGACY_V4_VERSION | PREVIOUS_VERSION | FORMAT_VERSION => decode_body(bytes, bytes[4], session),
         _ => None,
+    }
+}
+
+fn encrypted_parts(rest: &[u8], version: u8) -> Option<(u8, u32, &[u8], &[u8], &[u8])> {
+    if version >= FORMAT_VERSION {
+        if rest.len() < KDF_PARAMS_LEN + SALT_LEN + NONCE_LEN {
+            return None;
+        }
+        let kdf_id = rest[0];
+        let kdf_iterations = u32::from_le_bytes(rest[1..5].try_into().ok()?);
+        let rest = &rest[KDF_PARAMS_LEN..];
+        let salt = &rest[..SALT_LEN];
+        let nonce = &rest[SALT_LEN..SALT_LEN + NONCE_LEN];
+        let ciphertext = &rest[SALT_LEN + NONCE_LEN..];
+        Some((kdf_id, kdf_iterations, salt, nonce, ciphertext))
+    } else {
+        if rest.len() < SALT_LEN + NONCE_LEN {
+            return None;
+        }
+        let salt = &rest[..SALT_LEN];
+        let nonce = &rest[SALT_LEN..SALT_LEN + NONCE_LEN];
+        let ciphertext = &rest[SALT_LEN + NONCE_LEN..];
+        Some((KDF_ID_HKDF_SHA256_V1, KDF_LEGACY_ITERATIONS, salt, nonce, ciphertext))
     }
 }
 
@@ -190,16 +231,11 @@ fn decode_body(bytes: &[u8], version: u8, session: Option<DbKey>) -> Option<Stat
         FLAG_PLAIN => decode_state(&bytes[6..], version),
         FLAG_ENCRYPTED => {
             let db_key = session?;
-            let rest = &bytes[6..];
-            if rest.len() < SALT_LEN + NONCE_LEN {
+            let (kdf_id, kdf_iterations, salt, nonce, ciphertext) =
+                encrypted_parts(&bytes[6..], version)?;
+            if salt != db_key.salt || kdf_id != db_key.kdf_id || kdf_iterations != db_key.kdf_iterations {
                 return None;
             }
-            let salt = &rest[..SALT_LEN];
-            if salt != db_key.salt {
-                return None;
-            }
-            let nonce = &rest[SALT_LEN..SALT_LEN + NONCE_LEN];
-            let ciphertext = &rest[SALT_LEN + NONCE_LEN..];
             let provider = OpenMlsRustCrypto::default();
             let body = provider
                 .crypto()
@@ -226,7 +262,7 @@ fn decode_body(bytes: &[u8], version: u8, session: Option<DbKey>) -> Option<Stat
 /// poprawnym kodowaniem pustych wartości - obcięty albo uszkodzony plik
 /// wczytywał się jako częściowy stan i następny zapis utrwalał go jako v5.
 fn decode_state(body: &[u8], version: u8) -> Option<State> {
-    if version == FORMAT_VERSION {
+    if version == FORMAT_VERSION || version == PREVIOUS_VERSION {
         return postcard::from_bytes(body).ok();
     }
     let (old, rest) = postcard::take_from_bytes::<StateV4>(body).ok()?;
@@ -305,7 +341,7 @@ pub fn is_encrypted() -> bool {
     raw_bytes()
         .map(|bytes| {
             bytes.len() > 5
-                && matches!(bytes[4], PREVIOUS_VERSION | FORMAT_VERSION)
+                && matches!(bytes[4], LEGACY_V4_VERSION | PREVIOUS_VERSION | FORMAT_VERSION)
                 && bytes[5] == FLAG_ENCRYPTED
         })
         .unwrap_or(false)
@@ -317,22 +353,17 @@ fn decrypt_body(bytes: &[u8], session: &DbKey) -> Option<Vec<u8>> {
         return None;
     }
     let version = bytes[4];
-    if !matches!(version, PREVIOUS_VERSION | FORMAT_VERSION) {
+    if !matches!(version, LEGACY_V4_VERSION | PREVIOUS_VERSION | FORMAT_VERSION) {
         return None;
     }
     match bytes[5] {
         FLAG_PLAIN => Some(bytes[6..].to_vec()),
         FLAG_ENCRYPTED => {
-            let rest = &bytes[6..];
-            if rest.len() < SALT_LEN + NONCE_LEN {
+            let (kdf_id, kdf_iterations, salt, nonce, ciphertext) =
+                encrypted_parts(&bytes[6..], version)?;
+            if salt != session.salt || kdf_id != session.kdf_id || kdf_iterations != session.kdf_iterations {
                 return None;
             }
-            let salt = &rest[..SALT_LEN];
-            if salt != session.salt {
-                return None;
-            }
-            let nonce = &rest[SALT_LEN..SALT_LEN + NONCE_LEN];
-            let ciphertext = &rest[SALT_LEN + NONCE_LEN..];
             let provider = OpenMlsRustCrypto::default();
             provider
                 .crypto()
@@ -349,6 +380,27 @@ fn decrypt_body(bytes: &[u8], session: &DbKey) -> Option<Vec<u8>> {
     }
 }
 
+fn parse_kdf_header(bytes: &[u8]) -> Option<(u8, u32, [u8; SALT_LEN])> {
+    if bytes.len() < 6 || &bytes[..4] != MAGIC || bytes[5] != FLAG_ENCRYPTED {
+        return None;
+    }
+    let version = bytes[4];
+    let rest = &bytes[6..];
+    let (kdf_id, kdf_iterations, salt_slice) = if version >= FORMAT_VERSION {
+        if rest.len() < KDF_PARAMS_LEN + SALT_LEN { return None; }
+        let kdf_id = rest[0];
+        let kdf_iterations = u32::from_le_bytes(rest[1..5].try_into().ok()?);
+        (kdf_id, kdf_iterations, &rest[KDF_PARAMS_LEN..KDF_PARAMS_LEN + SALT_LEN])
+    } else if matches!(version, LEGACY_V4_VERSION | PREVIOUS_VERSION) {
+        if rest.len() < SALT_LEN { return None; }
+        (KDF_ID_HKDF_SHA256_V1, KDF_LEGACY_ITERATIONS, &rest[..SALT_LEN])
+    } else {
+        return None;
+    };
+    let salt: [u8; SALT_LEN] = salt_slice.try_into().ok()?;
+    Some((kdf_id, kdf_iterations, salt))
+}
+
 /// Odblokowuje bazę hasłem. Zwraca `false` dla złego hasła.
 /// Poprawne hasło jest akceptowane także wtedy, gdy stan wymaga migracji
 /// (odszyfrowanie się udało) - wtedy baza zostanie zaktualizowana przy zapisie.
@@ -356,20 +408,13 @@ pub fn unlock(password: &str) -> bool {
     let Some(bytes) = raw_bytes() else {
         return false;
     };
-    if bytes.len() < 6 + SALT_LEN + NONCE_LEN
-        || !matches!(bytes[4], PREVIOUS_VERSION | FORMAT_VERSION)
-        || bytes[5] != FLAG_ENCRYPTED
-    {
-        return false;
-    }
-    let salt: [u8; SALT_LEN] = match bytes[6..6 + SALT_LEN].try_into() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    let Some(key) = derive_key(password, &salt) else {
+    let Some((kdf_id, kdf_iterations, salt)) = parse_kdf_header(&bytes) else {
         return false;
     };
-    let db_key = DbKey { key, salt };
+    let Some(key) = derive_key(password, &salt, kdf_iterations) else {
+        return false;
+    };
+    let db_key = DbKey { key, salt, kdf_id, kdf_iterations };
     // Hasło jest poprawne, gdy odszyfrowanie się udało. Dekodowanie stanu może
     // wymagać migracji - to nie blokuje odblokowania.
     if decrypt_body(&bytes, &db_key).is_some() {
@@ -407,10 +452,10 @@ pub fn set_password(state: &State, password: Option<&str>) -> Result<(), String>
                 .map_err(|_| "Nie udało się wylosować soli".to_string())?;
             let salt = <[u8; SALT_LEN]>::try_from(salt_vec.as_slice())
                 .map_err(|_| "Nieprawidłowa sól".to_string())?;
-            let key = derive_key(password, &salt)
+            let key = derive_key(password, &salt, KDF_V1_ITERATIONS)
                 .ok_or_else(|| "Nie udało się wyprowadzić klucza".to_string())?;
             let previous = session();
-            set_session(Some(DbKey { key, salt }));
+            set_session(Some(DbKey { key, salt, kdf_id: KDF_ID_HKDF_SHA256_V1, kdf_iterations: KDF_V1_ITERATIONS }));
             // Zaszyfrowana baza jest jednym plikiem: media z dysku wracają do
             // niej przed zapisem (inaczej zostałyby obok jako jawne pliki).
             let mut full = state.clone();
@@ -467,19 +512,23 @@ pub fn encode_export(state: &State, password: Option<&str>) -> Option<Vec<u8>> {
                 .as_slice()
                 .try_into()
                 .ok()?;
-            let key = derive_key(password, &salt)?;
-            encode_with(state, Some(DbKey { key, salt }))
+            let key = derive_key(password, &salt, KDF_V1_ITERATIONS)?;
+            encode_with(state, Some(DbKey { key, salt, kdf_id: KDF_ID_HKDF_SHA256_V1, kdf_iterations: KDF_V1_ITERATIONS }))
         }
     }
 }
 
 /// Odczyt eksportu. Hasło potrzebne tylko dla zaszyfrowanego pliku.
 pub fn decode_export(bytes: &[u8], password: Option<&str>) -> Option<State> {
-    if bytes.len() > 6 + SALT_LEN && bytes[4] == FORMAT_VERSION && bytes[5] == FLAG_ENCRYPTED {
+    let is_encrypted = bytes.len() > 6
+        && &bytes[..4] == MAGIC
+        && matches!(bytes[4], LEGACY_V4_VERSION | PREVIOUS_VERSION | FORMAT_VERSION)
+        && bytes[5] == FLAG_ENCRYPTED;
+    if is_encrypted {
         let password = password.filter(|p| !p.is_empty())?;
-        let salt: [u8; SALT_LEN] = bytes[6..6 + SALT_LEN].try_into().ok()?;
-        let key = derive_key(password, &salt)?;
-        decode_with(bytes, Some(DbKey { key, salt }))
+        let (kdf_id, kdf_iterations, salt) = parse_kdf_header(bytes)?;
+        let key = derive_key(password, &salt, kdf_iterations)?;
+        decode_with(bytes, Some(DbKey { key, salt, kdf_id, kdf_iterations }))
     } else {
         decode_with(bytes, None)
     }
@@ -820,17 +869,37 @@ mod tests {
     fn encrypted_database_roundtrip_and_wrong_password() {
         let state = sample_state();
         let salt = [7u8; SALT_LEN];
-        let key = derive_key("correct horse", &salt).unwrap();
-        let db_key = DbKey { key, salt };
+        let key = derive_key("correct horse", &salt, KDF_V1_ITERATIONS).unwrap();
+        let db_key = DbKey { key, salt, kdf_id: KDF_ID_HKDF_SHA256_V1, kdf_iterations: KDF_V1_ITERATIONS };
 
         let bytes = encode_with(&state, Some(db_key)).unwrap();
         assert_eq!(bytes[5], FLAG_ENCRYPTED);
         // Bez hasła nie da się odczytać.
         assert!(decode_with(&bytes, None).is_none());
         // Zły klucz też nie.
-        let wrong = DbKey { key: derive_key("wrong", &salt).unwrap(), salt };
+        let wrong = DbKey { key: derive_key("wrong", &salt, KDF_V1_ITERATIONS).unwrap(), salt, kdf_id: KDF_ID_HKDF_SHA256_V1, kdf_iterations: KDF_V1_ITERATIONS };
         assert!(decode_with(&bytes, Some(wrong)).is_none());
         // Właściwy klucz odczytuje pełny stan.
+        assert_eq!(decode_with(&bytes, Some(db_key)).unwrap(), state);
+    }
+
+    #[test]
+    fn reads_legacy_v5_encrypted_format() {
+        let state = sample_state();
+        let salt = [9u8; SALT_LEN];
+        let key = derive_key("pw", &salt, KDF_LEGACY_ITERATIONS).unwrap();
+        let db_key = DbKey { key, salt, kdf_id: KDF_ID_HKDF_SHA256_V1, kdf_iterations: KDF_LEGACY_ITERATIONS };
+        let body = postcard::to_allocvec(&state).unwrap();
+        let provider = OpenMlsRustCrypto::default();
+        let nonce = provider.rand().random_vec(NONCE_LEN).unwrap();
+        let encrypted = provider.crypto().aead_encrypt(AeadType::ChaCha20Poly1305, &key, &body, &nonce, aad(5)).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.push(5); // legacy v5
+        bytes.push(FLAG_ENCRYPTED);
+        bytes.extend_from_slice(&salt);
+        bytes.extend_from_slice(&nonce);
+        bytes.extend_from_slice(&encrypted);
         assert_eq!(decode_with(&bytes, Some(db_key)).unwrap(), state);
     }
 
@@ -840,7 +909,7 @@ mod tests {
         let body = rmp_serde::to_vec_named(&state).unwrap();
         let mut legacy = Vec::new();
         legacy.extend_from_slice(MAGIC);
-        legacy.push(LEGACY_VERSION);
+        legacy.push(LEGACY_V3_VERSION);
         legacy.extend_from_slice(&body);
 
         let migrated = decode_with(&legacy, None).unwrap();
@@ -878,7 +947,7 @@ mod tests {
         assert_eq!(&body[body.len() - ext_len..], &vec![0u8; ext_len][..]);
         let mut old = Vec::new();
         old.extend_from_slice(MAGIC);
-        old.push(PREVIOUS_VERSION);
+        old.push(LEGACY_V4_VERSION);
         old.push(FLAG_PLAIN);
         old.extend_from_slice(&body[..body.len() - ext_len]);
 
@@ -894,7 +963,7 @@ mod tests {
         let ext_len = postcard::to_allocvec(&Vec::<u8>::new()).unwrap().len();
         let mut old = Vec::new();
         old.extend_from_slice(MAGIC);
-        old.push(PREVIOUS_VERSION);
+        old.push(LEGACY_V4_VERSION);
         old.push(FLAG_PLAIN);
         old.extend_from_slice(&body[..body.len() - ext_len]);
         assert!(decode_with(&old, None).is_some(), "pełna baza v4 działa");
