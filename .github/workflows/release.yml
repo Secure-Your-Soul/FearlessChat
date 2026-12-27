@@ -187,9 +187,13 @@ jobs:
       - name: Release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p "$HOME/.config/soulschat/keystore"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$HOME/.config/soulschat/keystore/soulschat-release.jks"
+          # Nie trzymaj haseł keystore w repozytorium: wstrzyknij je do Dioxus.toml na czas buildu.
+          python3 -c "import os; p='Dioxus.toml'; s=open(p).read(); ks=os.environ.get('ANDROID_KEYSTORE_PASSWORD',''); key=os.environ.get('ANDROID_KEY_PASSWORD','') or ks; s=s.replace('jks_password = \"\"', f'jks_password = \"{ks}\"', 1); s=s.replace('key_password = \"\"', f'key_password = \"{key}\"', 1); s=s.replace('keystore_password = \"\"', f'keystore_password = \"{ks}\"', 1); open(p,'w').write(s)"
       - name: Android SDK + NDK
         uses: android-actions/setup-android@v4
       - name: NDK r27 + ImageMagick
