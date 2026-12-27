@@ -81,10 +81,10 @@ pub fn Shell() -> Element {
             #[allow(deprecated)] // write_silent avoids re-triggering this effect; peek() has no mut access
             crate::media::externalize(&mut state.write_silent());
         }
-        let mut snapshot = crate::model::State::clone(&state.read());
-        if encrypted {
-            crate::media::inline_all(&mut snapshot);
-        }
+        // Subskrybuj zmiany stanu (żeby efekt się przeliczał), ale nie klonuj
+        // całego stanu przy każdym wywołaniu - snapshot robimy dopiero przy
+        // faktycznym zapisie, po debounce.
+        drop(state.read());
         let generation = SAVE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
         // Numer zapisu bierzemy już teraz: nowszy zapis wygra nawet wtedy, gdy
         // to (starsze) zadanie wykona się później.
@@ -99,11 +99,15 @@ pub fn Shell() -> Element {
                 // albo zmiana hasła oznacza, że ten snapshot jest nieaktualny.
                 && nav.unlocked()
                 && crate::store::has_session() == encrypted {
+                    let mut snapshot = crate::model::State::clone(&*state.peek());
+                    if encrypted {
+                        crate::media::inline_all(&mut snapshot);
+                    }
                     match crate::store::save(&snapshot, save_seq) {
                         // GC liczymy na żywym stanie (z referencjami do plików),
                         // nie na snapshocie z mediami w środku - inaczej kasujemy
                         // pliki, do których aplikacja nadal się odwołuje.
-                        Ok(true) => crate::media::gc(&state.read()),
+                        Ok(true) => crate::media::gc(&state.peek()),
                         // Nowszy stan już zapisany - nie ruszamy mediów.
                         Ok(false) => {}
                         Err(error) => {
