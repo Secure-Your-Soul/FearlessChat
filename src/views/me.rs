@@ -176,42 +176,9 @@ pub fn Me() -> Element {
         };
         *crate::state::PICKED_FILE.write() = None;
         spawn(async move {
-            let Some(bytes) = crate::views::read_picked_file(path.clone()).await else {
-                return;
-            };
+            let Some(bytes) = crate::views::read_picked_file(path.clone()).await else { return; };
             let _ = std::fs::remove_file(&path);
-            if bytes.is_empty() {
-                return;
-            }
-            let mut mime = crate::media::sniff_mime(&bytes)
-                .map(str::to_string)
-                .unwrap_or_else(|| crate::media::guess_mime(&name, claimed));
-            let mut bytes = bytes;
-            let compress_avatar = state.peek().extensions().avatar_compression_enabled.unwrap_or(true);
-            if mime.starts_with("image/") && compress_avatar {
-                if let Some((small, small_mime)) = crate::views::chat_window::resize_image(
-                    bytes.clone(),
-                    &mime,
-                    400_000,
-                    "webp_lossless",
-                )
-                .await
-                {
-                    bytes = small;
-                    mime = small_mime;
-                }
-            }
-            // Avatary żyją w stanie/bazie - limit rozmiaru.
-            if bytes.len() > 3_000_000 {
-                return;
-            }
-            let url = crate::media::data_url(&mime, &bytes);
-            let Some(id) = state.peek().active_identity_id().cloned() else {
-                return;
-            };
-            let mut ext = state.peek().extensions();
-            ext.identity_avatars.insert(id, url);
-            state.write().set_extensions(&ext);
+            apply_avatar_bytes(state, bytes, &name, claimed).await;
         });
     });
 
