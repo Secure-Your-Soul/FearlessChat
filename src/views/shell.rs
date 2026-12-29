@@ -453,8 +453,6 @@ fn TabContent() -> Element {
     let nav = use_navigation();
     let current = nav.tab();
     // Preload wszystkich zakładek na starcie, żeby przełączanie było płynne.
-    let visited = use_signal(|| vec![Tab::Chats, Tab::Contacts, Tab::Discover, Tab::Communities, Tab::Me]);
-
     let all = [
         Tab::Chats,
         Tab::Contacts,
@@ -464,18 +462,16 @@ fn TabContent() -> Element {
     ];
     rsx! {
         for tab in all {
-            if visited().contains(&tab) {
-                div {
-                    key: "{tab:?}",
-                    class: if tab == current { "tab-pane" } else { "tab-pane hidden-pane" },
-                    {match tab {
-                        Tab::Chats => rsx! { Chats {} },
-                        Tab::Contacts => rsx! { Contacts {} },
-                        Tab::Discover => rsx! { Discover {} },
-                        Tab::Communities => rsx! { Communities {} },
-                        Tab::Me => rsx! { Me {} },
-                    }}
-                }
+            div {
+                key: "{tab:?}",
+                class: if tab == current { "tab-pane" } else { "tab-pane hidden-pane" },
+                {match tab {
+                    Tab::Chats => rsx! { Chats {} },
+                    Tab::Contacts => rsx! { Contacts {} },
+                    Tab::Discover => rsx! { Discover {} },
+                    Tab::Communities => rsx! { Communities {} },
+                    Tab::Me => rsx! { Me {} },
+                }}
             }
         }
     }
