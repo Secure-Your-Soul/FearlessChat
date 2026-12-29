@@ -10,6 +10,97 @@
 //! załączniki zostają w bazie bez zmian (funkcje są no-opami).
 
 use crate::model::{Attachment, State};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+/// MIME tylko z bezpiecznych znaków – jest wstawiany do kodu JS jako napis.
+pub fn safe_mime(mime: &str) -> String {
+    let cleaned: String = mime
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '-' | '.'))
+        .collect();
+    if cleaned.is_empty() {
+        "application/octet-stream".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Data URL z bajtów załącznika.
+pub fn data_url(mime: &str, bytes: &[u8]) -> String {
+    let mime = safe_mime(mime);
+    format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+}
+
+pub fn guess_mime(name: &str, given: String) -> String {
+    // Desktop często podaje "application/octet-stream" – to nie jest informacja.
+    if given.contains('/') && !given.is_empty() && given != "application/octet-stream" {
+        return given;
+    }
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let guessed = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        _ => "application/octet-stream",
+    };
+    guessed.to_string()
+}
+
+/// Rozpoznaje typ pliku po nagłówku bajtów - niezależnie od systemu i jego zgadywania.
+pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("image/x-icon");
+    }
+    if bytes.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some("video/mp4");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("video/webm");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if bytes.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        return Some("audio/mpeg");
+    }
+    if bytes.starts_with(b"%PDF") {
+        return Some("application/pdf");
+    }
+    None
+}
 
 /// Załączniki mniejsze niż to zostają w bazie – nie warto ich rozdzielać.
 const INLINE_LIMIT: usize = 32 * 1024;

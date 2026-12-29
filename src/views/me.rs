@@ -183,9 +183,9 @@ pub fn Me() -> Element {
             if bytes.is_empty() {
                 return;
             }
-            let mut mime = crate::views::chat_window::sniff_mime(&bytes)
+            let mut mime = crate::media::sniff_mime(&bytes)
                 .map(str::to_string)
-                .unwrap_or_else(|| crate::views::chat_window::guess_mime(&name, claimed));
+                .unwrap_or_else(|| crate::media::guess_mime(&name, claimed));
             let mut bytes = bytes;
             let compress_avatar = state.peek().extensions().avatar_compression_enabled.unwrap_or(true);
             if mime.starts_with("image/") && compress_avatar {
@@ -205,7 +205,7 @@ pub fn Me() -> Element {
             if bytes.len() > 3_000_000 {
                 return;
             }
-            let url = crate::views::chat_window::data_url(&mime, &bytes);
+            let url = crate::media::data_url(&mime, &bytes);
             let Some(id) = state.peek().active_identity_id().cloned() else {
                 return;
             };
@@ -341,7 +341,7 @@ pub fn Me() -> Element {
                             spawn(async move {
                                 for file in files {
                                     let name = file.name();
-                                    let declared = crate::views::chat_window::guess_mime(
+                                    let declared = crate::media::guess_mime(
                                         &name,
                                         file.content_type().unwrap_or_default(),
                                     );
@@ -1532,9 +1532,9 @@ async fn apply_avatar_bytes(mut state: Signal<State>, bytes: Vec<u8>, name: &str
     if bytes.is_empty() {
         return;
     }
-    let mut mime = crate::views::chat_window::sniff_mime(&bytes)
+    let mut mime = crate::media::sniff_mime(&bytes)
         .map(str::to_string)
-        .unwrap_or_else(|| crate::views::chat_window::guess_mime(name, claimed_mime));
+        .unwrap_or_else(|| crate::media::guess_mime(name, claimed_mime));
     let mut bytes = bytes;
     let compress_avatar = state
         .peek()
@@ -1553,7 +1553,7 @@ async fn apply_avatar_bytes(mut state: Signal<State>, bytes: Vec<u8>, name: &str
     if bytes.len() > 3_000_000 {
         return;
     }
-    let url = crate::views::chat_window::data_url(&mime, &bytes);
+    let url = crate::media::data_url(&mime, &bytes);
     let Some(id) = state.peek().active_identity_id().cloned() else {
         return;
     };
