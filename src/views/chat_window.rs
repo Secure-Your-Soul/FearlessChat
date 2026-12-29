@@ -93,14 +93,12 @@ fn speak(text: &str) {
 
 /// Typ nagrania głosowego po nagłówku bajtów (WebM/Ogg/MP4).
 fn audio_mime(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        "audio/webm"
-    } else if bytes.starts_with(b"OggS") {
-        "audio/ogg"
-    } else if bytes.len() > 8 && &bytes[4..8] == b"ftyp" {
-        "audio/mp4"
-    } else {
-        "audio/webm"
+    match crate::media::sniff_mime(bytes) {
+        Some("audio/ogg") => "audio/ogg",
+        Some("audio/wav") => "audio/wav",
+        Some("audio/mpeg") => "audio/mpeg",
+        Some("video/mp4") => "audio/mp4",
+        _ => "audio/webm",
     }
 }
 
@@ -2415,16 +2413,9 @@ const WORKER_WASM: &[u8] = include_bytes!("../../worker/out/souls_image_worker_b
 
 /// Typ obrazu po nagłówku bajtów (worker zwraca WebP, AVIF albo JPEG).
 fn image_mime(bytes: &[u8]) -> &'static str {
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"avif" {
-        "image/avif"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        "image/png"
-    } else {
-        "image/jpeg"
+    match crate::media::sniff_mime(bytes) {
+        Some(m) if m.starts_with("image/") => m,
+        _ => "image/jpeg",
     }
 }
 

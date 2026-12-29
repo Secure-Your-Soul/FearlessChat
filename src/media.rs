@@ -79,6 +79,10 @@ pub fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
         return Some("image/bmp");
     }
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("image/avif");
+        }
         return Some("video/mp4");
     }
     if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
